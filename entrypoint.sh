@@ -69,7 +69,10 @@ if [ -n "${GROQ_API_KEY:-}" ] && [ "${FREELMAPI:-1}" = "1" ] && [ -f /app/server
   ' 2>/dev/null)
   if [ -n "$FREELLMAPI_KEY" ]; then
     export FREELLMAPI_KEY
-    log "freellmapi up, unified key loaded"
+    PROVIDER=freellmapi
+    export PROVIDER
+    sed -i 's/^model_provider = .*/model_provider = "freellmapi"/' "$CODEX_HOME/config.toml"
+    log "freellmapi up, unified key loaded, provider=freellmapi"
   else
     log "freellmapi did not produce a key: $(tail -3 /tmp/freellmapi.log | tr '\n' ' ')"
   fi
