@@ -38,6 +38,13 @@ env_key = "FREELLMAPI_KEY"
 wire_api = "responses"
 CFG
 
+# ---------- 1b. does the model API answer? ----------
+if [ -n "${GROQ_API_KEY:-}" ] && [ "$PROVIDER" = "groq" ]; then
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
+    -H "Authorization: Bearer ${GROQ_API_KEY}" https://api.groq.com/openai/v1/models)
+  log "groq models endpoint: HTTP $code"
+fi
+
 # ---------- 2. restore agent state from MongoDB (optional) ----------
 if [ -n "${MONGODB_URI:-}" ]; then
   log "restoring state from MongoDB"
