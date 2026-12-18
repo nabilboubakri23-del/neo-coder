@@ -15,7 +15,7 @@ services:
       - key: MODEL
         value: openai/gpt-oss-120b
       - key: PROVIDER
-        value: groq
+        value: freellmapi
       - key: GROQ_API_KEY
         sync: false
       - key: GITHUB_REPO
