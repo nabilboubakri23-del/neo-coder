@@ -1,5 +1,15 @@
 # NEO-CODER — coding agent you drive from your phone.
 # Codex CLI (OpenAI's open-source agent) + a browser terminal + free model APIs.
+# FreeLLMAPI gateway: speaks the Responses API Codex needs and translates it to
+# the provider's chat API. Built here; its state is rebuilt from env at boot.
+FROM node:22-bookworm-slim AS gateway
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      git ca-certificates python3 make g++ && \
+    rm -rf /var/lib/apt/lists/*
+RUN git clone --depth 1 https://github.com/tashfeenahmed/freellmapi.git /app
+WORKDIR /app
+RUN npm ci --no-audit --no-fund && npm run build -w server
+
 FROM node:22-bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -23,6 +33,8 @@ RUN npm i -g @openai/codex@0.179.0
 # Mongo backup helper (optional feature, only used when MONGODB_URI is set)
 RUN mkdir -p /opt/sync && cd /opt/sync && npm init -y >/dev/null && npm i mongodb@6 --no-audit --no-fund
 
+COPY --from=gateway /app /app
+RUN chown -R node:node /app
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY mongo-sync.mjs /opt/sync/mongo-sync.mjs
 RUN chmod +x /usr/local/bin/entrypoint.sh
