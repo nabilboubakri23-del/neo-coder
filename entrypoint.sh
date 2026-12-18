@@ -119,19 +119,25 @@ stream_max_retries = 8
 stream_idle_timeout_ms = 300000
 
 [model_providers.groq]
-name = "Groq (free)"
+# Last resort only: Groq's Responses beta rejects fields Codex always sends
+# (include, reasoning.summary, client_metadata). Groq keys normally go
+# through FreeLLMAPI, which translates Responses -> chat.
+name = "Groq (direct, Responses beta - limited with Codex)"
 base_url = "https://api.groq.com/openai/v1"
 env_key = "GROQ_API_KEY"
 wire_api = "responses"
-request_max_retries = 6
-stream_max_retries = 6
 
-[profiles.groq]
+# Pin a model through FreeLLMAPI instead of letting the router pick.
+[profiles.big]
 model = "openai/gpt-oss-120b"
-model_provider = "groq"
+model_provider = "freellmapi"
 
 [profiles.small]
 model = "$MODEL_SMALL"
+model_provider = "freellmapi"
+
+[profiles.groq]
+model = "openai/gpt-oss-120b"
 model_provider = "groq"
 CFG
 if [ -n "${CUSTOM_BASE_URL:-}" ]; then
@@ -226,8 +232,8 @@ if [ "$FREELLMAPI" = "1" ]; then
     export FREELLMAPI_KEY
     log "freellmapi: ready on 127.0.0.1:$FL_PORT"
   else
-    log "WARNING: freellmapi did not come up; falling back to Groq direct"
-    sed -i 's/^model_provider = "freellmapi"/model_provider = "groq"/; s/^model = "auto"/model = "openai\/gpt-oss-120b"/' "$CODEX_HOME/config.toml"
+    log "WARNING: freellmapi did not come up; falling back to Groq direct (limited: Groq Responses beta rejects some Codex fields)"
+    sed -i '1,4{s/^model_provider = "freellmapi"/model_provider = "groq"/; s/^model = "auto"/model = "openai\/gpt-oss-120b"/}' "$CODEX_HOME/config.toml"
   fi
 fi
 
@@ -298,7 +304,7 @@ log "codex: $(codex --version 2>&1 | head -1)  node: $(node --version)  user: $(
 log "starting terminal on :$PORT (provider=$(sed -n 's/^model_provider = "\(.*\)"/\1/p' "$CODEX_HOME/config.toml" | head -1), git=$GIT_MODE, keepalive=$KEEPALIVE)"
 cd "$WORKSPACE"
 ttyd -W -p "$PORT" -i 0.0.0.0 -c "${TTYD_USER}:${TTYD_PASSWORD}" -t fontSize=14 \
-     bash -lc '[ -f ~/.freellmapi-key ] && export FREELLMAPI_KEY="$(cat ~/.freellmapi-key)"; cd "$WORKSPACE" 2>/dev/null; clear; echo "NEO-CODER ready. Type: codex"; echo "  codex -p groq  = Groq direct    codex -p small = lighter model"; echo; exec bash -l' &
+     bash -lc '[ -f ~/.freellmapi-key ] && export FREELLMAPI_KEY="$(cat ~/.freellmapi-key)"; cd "$WORKSPACE" 2>/dev/null; clear; echo "NEO-CODER ready. Type: codex"; echo "  codex -p big = gpt-oss-120b   codex -p small = gpt-oss-20b   (default: auto failover)"; echo; exec bash -l' &
 TTYD_PID=$!
 
 # ---------- 9. self-test in the background: proves the agent really answers ----------

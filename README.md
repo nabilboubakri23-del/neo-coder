@@ -8,7 +8,8 @@
 - **Codex CLI** — الوكيل. 130 ميغا RAM، خفيف على 512 ميغا ديال Render.
 - **ttyd** — طرفية فالمتصفح، محمية بـ user/password.
 - **FreeLLMAPI** — كيجمع بزاف ديال APIs مجانيين (Groq, Gemini, OpenRouter, Cerebras, Mistral, NVIDIA…) فـ endpoint واحد داخل الcontainer. ملي واحد يوصل للحد ولا يطيح، كيدوز أوتوماتيكيا للي موراه. Codex كيخدم بـ `model = auto`.
-- **Groq مباشر** — احتياط إلا FreeLLMAPI ما طلعش (`codex -p groq`).
+- **Groq مباشر** — آخر احتياط إلا FreeLLMAPI ما طلعش (محدود: Responses beta ديال Groq كيرفض شي حقول اللي Codex كيصيفط).
+- `codex -p big` = gpt-oss-120b، `codex -p small` = gpt-oss-20b (عبر FreeLLMAPI).
 - **GitHub** — الكود كيتخزن فـ repo، و كيترجع يتنزّل مع كل restart.
 - **MongoDB Atlas** (اختياري) — snapshot ديال الworkspace و ديال حالة الوكيل.
 
@@ -30,7 +31,7 @@
 | المتغير | الافتراضي | شنو كيدير |
 |---|---|---|
 | `MODEL` | `openai/gpt-oss-120b` | الموديل |
-| `MODEL_SMALL` | `openai/gpt-oss-20b` | موديل احتياطي: `codex -p small` ملي يطيح الrate limit |
+| `MODEL_SMALL` | `openai/gpt-oss-20b` | الموديل ديال `codex -p small` |
 | `PROVIDER` | `auto` | `auto` (FreeLLMAPI، و Groq إلا طاح) / `freellmapi` / `groq` / `custom` |
 | `FREELLMAPI` | `1` | `0` = بلا FreeLLMAPI |
 | `FREELLMAPI_MODEL` | `auto` | موديل معين بدل الاختيار الأوتوماتيكي |
