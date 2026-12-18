@@ -27,7 +27,7 @@ model_max_output_tokens = ${MODEL_MAX_OUTPUT:-32768}
 
 [model_providers.groq]
 name = "Groq (free)"
-base_url = "https://api.groq.com/openai/v1"
+base_url = "http://127.0.0.1:3001/v1"
 env_key = "GROQ_API_KEY"
 wire_api = "responses"
 
@@ -44,6 +44,45 @@ if [ -n "${GROQ_API_KEY:-}" ] && [ "$PROVIDER" = "groq" ]; then
     -H "Authorization: Bearer ${GROQ_API_KEY}" https://api.groq.com/openai/v1/models)
   log "groq models endpoint: HTTP $code"
 fi
+
+# ---------- 1c. shim: Groq's Responses beta rejects three fields Codex always sends ----------
+# Codex sends include / reasoning.summary / client_metadata; Groq answers
+# "Field 'include' is not supported" and "unknown field client_metadata".
+# This strips them and forwards everything else, unchanged and streamed.
+cat > /tmp/shim.js <<'SHIM'
+const http = require('http');
+const https = require('https');
+const UPSTREAM = process.env.UPSTREAM || 'https://api.groq.com';
+http.createServer((req, res) => {
+  if (!req.url.startsWith('/v1/responses')) { res.writeHead(404); return res.end(); }
+  let b = '';
+  req.on('data', (c) => (b += c));
+  req.on('end', () => {
+    let j;
+    try { j = JSON.parse(b); } catch (e) { res.writeHead(400); return res.end('{"error":"bad json"}'); }
+    delete j.include;
+    delete j.client_metadata;
+    if (j.reasoning && typeof j.reasoning === 'object') {
+      delete j.reasoning.summary;
+      if (!Object.keys(j.reasoning).length) delete j.reasoning;
+    }
+    const body = JSON.stringify(j);
+    const up = https.request(UPSTREAM + '/openai/v1/responses', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'authorization': req.headers.authorization || '',
+        'accept': 'text/event-stream',
+        'content-length': Buffer.byteLength(body),
+      },
+    }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
+    up.on('error', (e) => { try { res.writeHead(502); res.end(String(e)); } catch (_) {} });
+    up.write(body); up.end();
+  });
+}).listen(3001, '127.0.0.1', () => console.log('shim on 3001'));
+SHIM
+node /tmp/shim.js > /tmp/shim.log 2>&1 &
+sleep 1
 
 # ---------- 2. restore agent state from MongoDB (optional) ----------
 if [ -n "${MONGODB_URI:-}" ]; then
