@@ -1,0 +1,26 @@
+services:
+  - type: web
+    name: neo-coder
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./Dockerfile
+    envVars:
+      - key: TTYD_USER
+        value: coder
+      - key: TTYD_PASSWORD
+        sync: false
+      - key: KEEPALIVE
+        value: auto
+      - key: MODEL
+        value: openai/gpt-oss-120b
+      - key: PROVIDER
+        value: groq
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GITHUB_REPO
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: MONGODB_URI
+        sync: false
