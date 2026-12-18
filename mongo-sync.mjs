@@ -39,12 +39,13 @@ for (const f of files) {
     const skip = f.skip.flatMap((s) => ['--exclude', `./${s}`]);
     const r = spawnSync('tar', ['-czf', tmp, '-C', f.root, ...skip, '.']);
     if (r.status !== 0 || !existsSync(tmp)) continue;
-    const existing = await bucket.find({ filename: f.name }).toArray();
-    // Upload first, delete old after: a crash mid-upload never leaves zero copies.
+    const existing = await bucket.find({ filename: f.name }).sort({ uploadDate: -1 }).toArray();
+    // Upload first, prune after: a crash mid-upload never leaves zero copies.
+    // Keep the newest 3 snapshots so one corrupt backup cannot wipe history.
     await new Promise((res, rej) => {
       createReadStream(tmp).pipe(bucket.openUploadStream(f.name)).on('error', rej).on('finish', res);
     });
-    for (const old of existing) await bucket.delete(old._id);
+    for (const old of existing.slice(2)) await bucket.delete(old._id);
     console.log('backed up', f.name);
   }
 
@@ -56,9 +57,18 @@ for (const f of files) {
     await new Promise((res, rej) => {
       bucket.openDownloadStream(doc._id).pipe(createWriteStream(tmp)).on('error', rej).on('finish', res);
     });
+    // Refuse archives with absolute or parent-traversing paths, and corrupt
+    // archives, instead of extracting them blindly into the home directory.
+    const listing = spawnSync('tar', ['-tzf', tmp], { encoding: 'utf8' });
+    const entries = (listing.stdout || '').split('\n').filter(Boolean);
+    const unsafe = entries.some((e) => e.startsWith('/') || e.split('/').includes('..'));
+    if (listing.status !== 0 || unsafe) {
+      console.log('restore skipped, unsafe or corrupt archive:', f.name);
+      continue;
+    }
     // Never overwrite the config written at boot from env vars.
-    spawnSync('tar', ['-xzf', tmp, '-C', f.root, '--exclude', './config.toml']);
-    console.log('restored', f.name);
+    const untar = spawnSync('tar', ['-xzf', tmp, '-C', f.root, '--exclude', './config.toml']);
+    console.log(untar.status === 0 ? 'restored' : 'restore failed', f.name);
   }
 }
 

@@ -20,11 +20,58 @@ export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}" no_proxy="127.0.0.1
 
 log() { printf '[neo-coder] %s\n' "$*"; }
 
-# ---------- 0. refuse to expose a full-access agent without a password ----------
+# ---------- 0. validate config; refuse to expose a full-access agent weakly ----------
+# The terminal is public and the agent has full access to every env var, so a
+# missing or short password is fatal. TTYD_ALLOW_WEAK_PASSWORD=1 is a migration
+# escape hatch only; remove it once a strong password is set.
 if [ -z "${TTYD_PASSWORD:-}" ]; then
   log "FATAL: TTYD_PASSWORD is not set. The terminal is public and the agent has full access."
   log "Set TTYD_PASSWORD in Render -> Environment, then redeploy."
   exit 1
+fi
+if [ "${#TTYD_PASSWORD}" -lt 12 ] && [ "${TTYD_ALLOW_WEAK_PASSWORD:-0}" != "1" ]; then
+  log "FATAL: TTYD_PASSWORD is shorter than 12 characters. Use a long random password."
+  log "Set a stronger TTYD_PASSWORD in Render -> Environment, then redeploy."
+  exit 1
+fi
+case "$TTYD_USER" in
+  *[!A-Za-z0-9._-]*|"") log "FATAL: TTYD_USER must contain only letters, digits, dot, dash or underscore."; exit 1 ;;
+esac
+case "$PROVIDER" in
+  auto|freellmapi|groq|custom) ;;
+  *) log "FATAL: PROVIDER must be auto, freellmapi, groq or custom (got: $PROVIDER)."; exit 1 ;;
+esac
+case "$KEEPALIVE" in
+  auto|always|off) ;;
+  *) log "FATAL: KEEPALIVE must be auto, always or off (got: $KEEPALIVE)."; exit 1 ;;
+esac
+for v in FREELLMAPI SELFTEST; do
+  case "${!v:-1}" in
+    0|1) ;;
+    *) log "FATAL: $v must be 0 or 1 (got: ${!v})."; exit 1 ;;
+  esac
+done
+is_uint() { case "$1" in *[!0-9]*|"") return 1 ;; *) return 0 ;; esac; }
+if ! is_uint "$AUTOSAVE_INTERVAL" || [ "$AUTOSAVE_INTERVAL" -lt 60 ]; then
+  log "FATAL: AUTOSAVE_INTERVAL must be an integer >= 60 seconds (got: $AUTOSAVE_INTERVAL)."
+  exit 1
+fi
+TTYD_MAX_CLIENTS="${TTYD_MAX_CLIENTS:-2}"
+if ! is_uint "$TTYD_MAX_CLIENTS" || [ "$TTYD_MAX_CLIENTS" -lt 1 ] || [ "$TTYD_MAX_CLIENTS" -gt 10 ]; then
+  log "FATAL: TTYD_MAX_CLIENTS must be an integer between 1 and 10 (got: $TTYD_MAX_CLIENTS)."
+  exit 1
+fi
+AUTOSAVE_MAX_FILE_MB="${AUTOSAVE_MAX_FILE_MB:-10}"
+if ! is_uint "$AUTOSAVE_MAX_FILE_MB" || [ "$AUTOSAVE_MAX_FILE_MB" -lt 1 ]; then
+  log "FATAL: AUTOSAVE_MAX_FILE_MB must be a positive integer (got: $AUTOSAVE_MAX_FILE_MB)."
+  exit 1
+fi
+if [ -n "${GITHUB_REPO:-}" ]; then
+  case "$GITHUB_REPO" in
+    */*/*|/*|*/|*" "*|*:*) log "FATAL: GITHUB_REPO must look like owner/repo (got: $GITHUB_REPO)."; exit 1 ;;
+    */*) ;;
+    *) log "FATAL: GITHUB_REPO must look like owner/repo (got: $GITHUB_REPO)."; exit 1 ;;
+  esac
 fi
 
 mkdir -p "$CODEX_HOME" "$WORKSPACE"
@@ -184,7 +231,10 @@ fi
 GIT_MODE=none   # none | readonly | sync
 if [ -n "${GITHUB_REPO:-}" ]; then
   REPO_URL="https://github.com/${GITHUB_REPO}.git"
-  if [ -n "${GITHUB_TOKEN:-}" ]; then GIT_MODE=sync; else GIT_MODE=readonly
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    GIT_MODE=sync
+  else
+    GIT_MODE="readonly"
     log "WARNING: GITHUB_REPO set without GITHUB_TOKEN: cloning read-only, nothing will be pushed."
   fi
   if [ -d "$WORKSPACE/.git" ]; then
@@ -214,15 +264,27 @@ if [ "$FREELLMAPI" = "1" ]; then
   nkeys=$(printf '%s' "$FL_CONFIG" | jq '.keys | length')
   log "freellmapi: starting with $nkeys provider entries"
   # Watchdog with backoff: 5s, 10s, ... up to 120s between restarts.
+  # Circuit breaker: after 10 consecutive short-lived runs it stops
+  # restarting (a crash loop would just burn the 512 MB RAM) and, when a
+  # Groq key exists, points Codex at Groq direct so the agent keeps working.
   ( [ -d "$FL_APP/server/dist" ] || { log "freellmapi not installed in this image"; exit 0; }
-    wait_s=5
+    wait_s=5; crashes=0
     while true; do
       t0=$(date +%s); fl_start
-      [ $(( $(date +%s) - t0 )) -gt 300 ] && wait_s=5
-      log "freellmapi exited; restarting in ${wait_s}s (see /tmp/freellmapi.log)"
+      uptime_s=$(( $(date +%s) - t0 ))
+      if [ "$uptime_s" -gt 300 ]; then wait_s=5; crashes=0; else crashes=$((crashes + 1)); fi
+      if [ "$crashes" -ge 10 ]; then
+        log "freellmapi crashed $crashes times in a row; giving up (see /tmp/freellmapi.log)"
+        if [ -n "${GROQ_API_KEY:-}" ]; then
+          sed -i '1,4{s/^model_provider = "freellmapi"/model_provider = "groq"/; s/^model = "auto"/model = "openai\/gpt-oss-120b"/}' "$CODEX_HOME/config.toml"
+          log "codex config switched to Groq direct; restart the codex session to pick it up"
+        fi
+        exit 0
+      fi
+      log "freellmapi exited after ${uptime_s}s; restarting in ${wait_s}s (see /tmp/freellmapi.log)"
       sleep "$wait_s"; wait_s=$(( wait_s * 2 > 120 ? 120 : wait_s * 2 ))
     done ) &
-  for i in $(seq 1 "${FREELLMAPI_WAIT:-90}"); do
+  for _ in $(seq 1 "${FREELLMAPI_WAIT:-90}"); do
     curl -fs -o /dev/null --max-time 2 "http://127.0.0.1:$FL_PORT/api/ping" && break
     sleep 1
   done
@@ -243,15 +305,63 @@ autosave() {
   [ "$GIT_MODE" = "sync" ] && [ -d "$WORKSPACE/.git" ] || return 0
   (
     flock -w 60 9 || exit 0
+    # Never autosave on top of an unfinished merge/rebase or with conflicts:
+    # committing conflict markers unattended is worse than not saving.
+    gitdir="$(git -C "$WORKSPACE" rev-parse --absolute-git-dir 2>/dev/null)"
+    if [ -e "$gitdir/MERGE_HEAD" ] || [ -d "$gitdir/rebase-merge" ] || \
+       [ -d "$gitdir/rebase-apply" ] || \
+       [ -n "$(git -C "$WORKSPACE" diff --name-only --diff-filter=U)" ]; then
+      log "autosave skipped: merge/rebase in progress or unresolved conflicts in $WORKSPACE"
+      exit 0
+    fi
     if [ -n "$(git -C "$WORKSPACE" status --porcelain)" ]; then
       git -C "$WORKSPACE" add -A
-      git -C "$WORKSPACE" commit -q -m "autosave $(date -u +%Y-%m-%dT%H:%M:%SZ)" || true
+      # Unstage things that must never be pushed by an unattended autosave,
+      # even if the workspace repo has no .gitignore of its own.
+      git -C "$WORKSPACE" reset -q -- \
+        ':(glob)**/.env' ':(glob)**/.env.*' ':(glob)**/node_modules/**' \
+        ':(glob)**/*.pem' ':(glob)**/*.key' ':(glob)**/id_rsa*' \
+        ':(glob)**/id_ed25519*' 2>/dev/null || true
+      # .env.example-style templates are safe and useful to keep. Added one
+      # pattern at a time: git add fails entirely if any pathspec matches
+      # nothing, which would silently drop the templates that do exist.
+      for pat in ':(glob)**/.env.example' ':(glob)**/.env.sample' ':(glob)**/.env.template'; do
+        git -C "$WORKSPACE" add -- "$pat" 2>/dev/null || true
+      done
+      # Unstage oversized files (build artifacts, datasets, binaries).
+      max_bytes=$((AUTOSAVE_MAX_FILE_MB * 1024 * 1024))
+      git -C "$WORKSPACE" diff --cached --name-only -z |
+      while IFS= read -r -d '' f; do
+        size=$(stat -c%s "$WORKSPACE/$f" 2>/dev/null || echo 0)
+        if [ "$size" -gt "$max_bytes" ]; then
+          log "autosave: not pushing oversized file $f (${size} bytes > ${AUTOSAVE_MAX_FILE_MB} MB)"
+          git -C "$WORKSPACE" reset -q -- "$f" 2>/dev/null || true
+        fi
+      done
+      # Last line of defence: refuse to push anything that looks like a
+      # credential. Patterns are split so this script does not match itself
+      # when the workspace happens to be this repository.
+      secret_re='gh''p_[A-Za-z0-9]{20,}|github''_pat_[A-Za-z0-9_]{20,}|AK''IA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE'' KEY-----|sk''-[A-Za-z0-9]{32,}'
+      if git -C "$WORKSPACE" diff --cached -U0 | grep -Eq "^\+.*($secret_re)"; then
+        log "autosave BLOCKED: staged changes look like they contain a credential; nothing was committed or pushed. Remove the secret, then save manually."
+        git -C "$WORKSPACE" reset -q
+        exit 0
+      fi
+      git -C "$WORKSPACE" diff --cached --quiet || \
+        git -C "$WORKSPACE" commit -q -m "autosave $(date -u +%Y-%m-%dT%H:%M:%SZ)" || true
     fi
     if [ -n "$(git -C "$WORKSPACE" log '@{u}..' --oneline 2>/dev/null)" ] || \
        ! git -C "$WORKSPACE" rev-parse '@{u}' >/dev/null 2>&1; then
       git -C "$WORKSPACE" push -q origin HEAD 2>/dev/null || {
-        git -C "$WORKSPACE" pull -q --autostash && git -C "$WORKSPACE" push -q origin HEAD
-      } || log "push failed"
+        if git -C "$WORKSPACE" pull -q --autostash; then
+          git -C "$WORKSPACE" push -q origin HEAD || log "push failed after pull; will retry next autosave"
+        else
+          # Restore a clean tree instead of leaving conflict markers behind.
+          git -C "$WORKSPACE" merge --abort 2>/dev/null || true
+          git -C "$WORKSPACE" rebase --abort 2>/dev/null || true
+          log "push failed and pull conflicted; aborted the merge, local commits are kept and will retry next autosave"
+        fi
+      }
     fi
   ) 9>"$LOCK"
 }
@@ -302,8 +412,8 @@ trap shutdown TERM INT
 # dropped and the terminal looks dead.
 log "codex: $(codex --version 2>&1 | head -1)  node: $(node --version)  user: $(id -un)"
 log "starting terminal on :$PORT (provider=$(sed -n 's/^model_provider = "\(.*\)"/\1/p' "$CODEX_HOME/config.toml" | head -1), git=$GIT_MODE, keepalive=$KEEPALIVE)"
-cd "$WORKSPACE"
-ttyd -W -p "$PORT" -i 0.0.0.0 -c "${TTYD_USER}:${TTYD_PASSWORD}" -t fontSize=14 \
+cd "$WORKSPACE" || exit 1
+ttyd -W -p "$PORT" -i 0.0.0.0 -m "$TTYD_MAX_CLIENTS" -c "${TTYD_USER}:${TTYD_PASSWORD}" -t fontSize=14 \
      bash -lc '[ -f ~/.freellmapi-key ] && export FREELLMAPI_KEY="$(cat ~/.freellmapi-key)"; cd "$WORKSPACE" 2>/dev/null; clear; echo "NEO-CODER ready. Type: codex"; echo "  codex -p big = gpt-oss-120b   codex -p small = gpt-oss-20b   (default: auto failover)"; echo; exec bash -l' &
 TTYD_PID=$!
 
