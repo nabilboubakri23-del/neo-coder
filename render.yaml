@@ -14,8 +14,14 @@ services:
         value: auto
       - key: MODEL
         value: openai/gpt-oss-120b
+      - key: MODEL_SMALL
+        value: openai/gpt-oss-20b
       - key: PROVIDER
         value: groq
+      - key: AUTOSAVE_INTERVAL
+        value: "300"
+      - key: SELFTEST
+        value: "1"
       - key: GROQ_API_KEY
         sync: false
       - key: GITHUB_REPO

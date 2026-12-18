@@ -27,10 +27,14 @@
 | المتغير | الافتراضي | شنو كيدير |
 |---|---|---|
 | `MODEL` | `openai/gpt-oss-120b` | الموديل |
-| `PROVIDER` | `groq` | `groq` ولا `freellmapi` |
+| `MODEL_SMALL` | `openai/gpt-oss-20b` | موديل احتياطي: `codex -p small` ملي يطيح الrate limit |
+| `PROVIDER` | `groq` | `groq` ولا `custom` |
+| `CUSTOM_BASE_URL` / `CUSTOM_API_KEY` | — | أي API متوافق مع OpenAI (مع `PROVIDER=custom`) |
+| `AUTOSAVE_INTERVAL` | `300` | كل شحال من ثانية كيدير push |
+| `SELFTEST` | `1` | اختبار Codex فالخلفية من بعد ما تحل الطرفية |
 | `KEEPALIVE` | `auto` | `auto` / `always` / `off` |
 | `TTYD_USER` | `coder` | يوزر الطرفية |
-| `TTYD_PASSWORD` | — | كلمة السر (إلزامية) |
+| `TTYD_PASSWORD` | — | كلمة السر (إلزامية، بلاها الخدمة ما كتبداش) |
 | `GITHUB_REPO` | — | repo اللي كيخدم عليه |
 | `GITHUB_TOKEN` | — | توكن ديال الpush |
 | `MONGODB_URI` | — | تخزين الحالة |
@@ -42,6 +46,12 @@
 - **السبات**: Render كينعس من بعد 15 دقيقة بلا حركة. `KEEPALIVE=auto` كيبقيه فيق غير وقتاش كتخدم بيه.
 - **750 ساعة فالشهر** لكل workspace: خدمة واحدة دايمة كتاخد تقريبا كاملة. بجوج خدمات دايمة كيتسدّو بجوج.
 - **حدود الAPI المجاني**: Groq عندو rate limit، و الوكيل كيحرق tokens بسرعة.
+
+## كيفاش كيتحفظ الخدمة
+
+- **GitHub** هو الديسك: autosave كل 5 دقايق (مستقل على KEEPALIVE)، و push أخير ملي Render كيطفي الخدمة (SIGTERM).
+- **Mongo** كيحفظ حالة Codex ديما، و الworkspace غير إلا ما كانش GitHub.
+- التوكن ما كيتكتبش فـ `.git/config`، كيتقرا من المتغير وقت الpush.
 
 ## English summary
 
