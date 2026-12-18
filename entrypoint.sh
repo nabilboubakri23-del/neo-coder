@@ -103,10 +103,22 @@ keepalive &
 # ---------- 7. self-test: prove the agent actually runs in this image ----------
 log "codex version: $(codex --version 2>&1 | head -1)"
 if [ -n "${GROQ_API_KEY:-}" ]; then
-  raw=$(curl -s -m 40 https://api.groq.com/openai/v1/responses \
-        -H "Authorization: Bearer ${GROQ_API_KEY}" -H "Content-Type: application/json" \
-        -d "{\"model\":\"${MODEL}\",\"input\":\"Reply with the single word READY\"}" | tr '\n' ' ' | cut -c1-300)
-  log "groq /v1/responses raw: $raw"
+  probe() {
+    local label="$1" body="$2"
+    local out
+    out=$(curl -s -m 30 -w ' HTTP:%{http_code}' https://api.groq.com/openai/v1/responses \
+          -H "Authorization: Bearer ${GROQ_API_KEY}" -H "Content-Type: application/json" \
+          -d "$body" | tr '\n' ' ' | cut -c1-160)
+    log "probe $label:$out"
+  }
+  M="$MODEL"
+  probe 1-minimal      "{\"model\":\"$M\",\"input\":\"READY\"}"
+  probe 2-store        "{\"model\":\"$M\",\"input\":\"READY\",\"store\":false}"
+  probe 3-include      "{\"model\":\"$M\",\"input\":\"READY\",\"include\":[\"reasoning.encrypted_content\"]}"
+  probe 4-reasoning    "{\"model\":\"$M\",\"input\":\"READY\",\"reasoning\":{\"summary\":\"auto\"}}"
+  probe 5-cachekey     "{\"model\":\"$M\",\"input\":\"READY\",\"prompt_cache_key\":\"abc\"}"
+  probe 6-parallel     "{\"model\":\"$M\",\"input\":\"READY\",\"parallel_tool_calls\":true,\"tool_choice\":\"auto\"}"
+  probe 7-clientmeta   "{\"model\":\"$M\",\"input\":\"READY\",\"client_metadata\":{\"a\":\"b\"}}"
 fi
 log "node: $(node --version)  user: $(id -un)  workspace: $WORKSPACE"
 if [ -n "${GROQ_API_KEY:-}" ]; then
