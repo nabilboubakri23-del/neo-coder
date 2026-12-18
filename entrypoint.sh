@@ -54,7 +54,7 @@ fi
 if [ -n "${GROQ_API_KEY:-}" ] && [ "${FREELMAPI:-1}" = "1" ] && [ -f /app/server/dist/index.js ]; then
   export ENCRYPTION_KEY="${ENCRYPTION_KEY:-$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')}"
   export FREEAPI_CONFIG_JSON="{\"admin\":{\"email\":\"neo@coder.local\",\"password\":\"$(node -e 'console.log(require("crypto").randomBytes(16).toString("hex"))')\"},\"keys\":[{\"platform\":\"groq\",\"key\":\"${GROQ_API_KEY}\"}],\"routing\":{\"strategy\":\"balanced\"}}"
-  ( cd /app && PORT=3001 NODE_ENV=production node server/dist/index.js > /tmp/freellmapi.log 2>&1 & )
+  ( cd /app && HOST=127.0.0.1 PORT=3001 NODE_ENV=production node server/dist/index.js > /tmp/freellmapi.log 2>&1 & )
   for _ in $(seq 1 40); do
     curl -sf -o /dev/null -m 2 http://127.0.0.1:3001/api/health && break
     sleep 1
