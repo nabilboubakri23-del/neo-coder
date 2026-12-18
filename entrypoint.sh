@@ -7,13 +7,16 @@ PORT="${PORT:-10000}"
 WORKSPACE="${WORKSPACE:-/home/node/work}"
 CODEX_HOME="${CODEX_HOME:-/home/node/.codex}"
 TTYD_USER="${TTYD_USER:-coder}"
+[ -n "${MODEL:-}" ] && [ "$MODEL" != "openai/gpt-oss-120b" ] && MODEL_SET_BY_USER=1
 MODEL="${MODEL:-openai/gpt-oss-120b}"
 MODEL_SMALL="${MODEL_SMALL:-openai/gpt-oss-20b}"
-PROVIDER="${PROVIDER:-groq}"          # groq | custom
+PROVIDER="${PROVIDER:-auto}"          # auto | freellmapi | groq | custom
 KEEPALIVE="${KEEPALIVE:-auto}"        # auto | always | off
 AUTOSAVE_INTERVAL="${AUTOSAVE_INTERVAL:-300}"
 SELFTEST="${SELFTEST:-1}"             # 1 = background check after the terminal is up
 export WORKSPACE CODEX_HOME
+# The local FreeLLMAPI must never be reached through an outbound proxy.
+export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}" no_proxy="127.0.0.1,localhost${no_proxy:+,$no_proxy}"
 
 log() { printf '[neo-coder] %s\n' "$*"; }
 
@@ -26,10 +29,78 @@ fi
 
 mkdir -p "$CODEX_HOME" "$WORKSPACE"
 
-# ---------- 1. model provider config ----------
-# Codex speaks the OpenAI wire format, so any OpenAI-compatible API works.
-# Main model by default; `codex -p small` switches to the lighter fallback
-# when the free rate limit (tokens per minute) bites.
+# ---------- 1. FreeLLMAPI: many free APIs, one endpoint, automatic failover ----------
+# Runs inside this container on 127.0.0.1:3001 (never public). Provider keys
+# come from env vars and are re-applied on every boot (declarative config), so
+# a wiped disk never loses them. When one free tier is rate-limited or down,
+# its router moves to the next provider.
+FREELLMAPI="${FREELLMAPI:-1}"           # 1 = run it, 0 = Groq direct only
+FL_PORT=3001
+FL_APP="${FL_APP:-/app}"
+FL_DIR="$(dirname "${FREEAPI_DB_PATH:-/home/node/.freellmapi/freeapi.db}")"
+FL_KEYFILE="$HOME/.freellmapi-key"
+mkdir -p "$FL_DIR"
+
+fl_config() {
+  # env var -> FreeLLMAPI platform id. Empty vars are skipped.
+  python3 - <<'PY'
+import json, os
+m = {
+  "GROQ_API_KEY": "groq", "GEMINI_API_KEY": "google", "OPENROUTER_API_KEY": "openrouter",
+  "CEREBRAS_API_KEY": "cerebras", "MISTRAL_API_KEY": "mistral", "NVIDIA_API_KEY": "nvidia",
+  "SAMBANOVA_API_KEY": "sambanova", "HF_TOKEN": "huggingface", "COHERE_API_KEY": "cohere",
+  "ZHIPU_API_KEY": "zhipu",
+}
+keys = [{"platform": p, "key": os.environ[e].strip(), "label": "neo-coder"}
+        for e, p in m.items() if os.environ.get(e, "").strip()]
+if os.environ.get("FREELLMAPI_KEYLESS", "1") == "1":
+    # Anonymous free gateways: work with no key at all (last-resort fallback).
+    keys += [{"platform": "kilo", "label": "keyless"}, {"platform": "ovh", "label": "keyless"}]
+cfg = {"keys": keys, "routing": {"strategy": os.environ.get("FREELLMAPI_STRATEGY", "balanced")}}
+extra = os.environ.get("FREELLMAPI_CONFIG_EXTRA", "").strip()
+if extra:
+    cfg.update(json.loads(extra))
+print(json.dumps(cfg))
+PY
+}
+
+fl_start() {
+  ( cd "$FL_APP" && exec env PORT=$FL_PORT HOST=127.0.0.1 \
+      ENCRYPTION_KEY="$FREELLMAPI_ENCRYPTION_KEY" FREEAPI_CONFIG_JSON="$FL_CONFIG" \
+      NODE_OPTIONS="--max-old-space-size=${FREELLMAPI_HEAP_MB:-192}" \
+      node server/dist/index.js >>/tmp/freellmapi.log 2>&1 )
+}
+
+fl_read_key() {
+  # The unified key lives in FreeLLMAPI's SQLite settings table.
+  ( cd "$FL_APP/server" && node --input-type=module -e "
+    import { createRequire } from 'node:module';
+    const Database = createRequire(process.cwd() + '/package.json')('better-sqlite3');
+    const db = new Database(process.argv[1], { readonly: true, fileMustExist: true });
+    const r = db.prepare(\"SELECT value FROM settings WHERE key='unified_api_key'\").get();
+    if (r) process.stdout.write(r.value);
+  " "$FREEAPI_DB_PATH" 2>/dev/null )
+}
+
+if [ "$FREELLMAPI" = "1" ]; then
+  if [ -z "${FREELLMAPI_ENCRYPTION_KEY:-}" ]; then
+    # Stable key matters: the DB (and its Mongo backup) is encrypted with it.
+    FREELLMAPI_ENCRYPTION_KEY="$(printf '%s' "neo-coder:${TTYD_PASSWORD}" | sha256sum | cut -c1-64)"
+    log "FREELLMAPI_ENCRYPTION_KEY not set; derived one from TTYD_PASSWORD (set your own in Render)"
+  fi
+  export FREELLMAPI_ENCRYPTION_KEY
+fi
+
+# ---------- 1a. model provider config ----------
+# PROVIDER=auto: FreeLLMAPI when it runs, otherwise Groq direct.
+# Profiles: `codex -p groq` (Groq direct) and `codex -p small` (lighter model)
+# stay available as manual escape hatches.
+if [ "$PROVIDER" = "auto" ]; then
+  if [ "$FREELLMAPI" = "1" ]; then PROVIDER=freellmapi; else PROVIDER=groq; fi
+fi
+if [ "$PROVIDER" = "freellmapi" ] && [ -z "${MODEL_SET_BY_USER:-}" ] && [ "$MODEL" = "openai/gpt-oss-120b" ]; then
+  MODEL="${FREELLMAPI_MODEL:-auto}"    # router picks the best healthy free model
+fi
 {
 cat <<CFG
 model = "$MODEL"
@@ -37,7 +108,15 @@ model_provider = "$PROVIDER"
 approval_policy = "never"
 sandbox_mode = "danger-full-access"
 model_context_window = ${MODEL_CONTEXT_WINDOW:-131072}
-model_max_output_tokens = ${MODEL_MAX_OUTPUT:-32768}
+
+[model_providers.freellmapi]
+name = "FreeLLMAPI (free providers, auto failover)"
+base_url = "http://127.0.0.1:$FL_PORT/v1"
+env_key = "FREELLMAPI_KEY"
+wire_api = "responses"
+request_max_retries = 8
+stream_max_retries = 8
+stream_idle_timeout_ms = 300000
 
 [model_providers.groq]
 name = "Groq (free)"
@@ -47,18 +126,26 @@ wire_api = "responses"
 request_max_retries = 6
 stream_max_retries = 6
 
+[profiles.groq]
+model = "openai/gpt-oss-120b"
+model_provider = "groq"
+
 [profiles.small]
 model = "$MODEL_SMALL"
-model_provider = "$PROVIDER"
+model_provider = "groq"
 CFG
 if [ -n "${CUSTOM_BASE_URL:-}" ]; then
 cat <<CFG
 
 [model_providers.custom]
-name = "Custom OpenAI-compatible"
+name = "Custom (Responses API)"
 base_url = "$CUSTOM_BASE_URL"
 env_key = "CUSTOM_API_KEY"
-wire_api = "${CUSTOM_WIRE_API:-chat}"
+wire_api = "responses"
+
+[profiles.custom]
+model = "${CUSTOM_MODEL:-$MODEL}"
+model_provider = "custom"
 CFG
 fi
 } > "$CODEX_HOME/config.toml"
@@ -67,15 +154,13 @@ if [ "$PROVIDER" = "custom" ] && [ -z "${CUSTOM_BASE_URL:-}" ]; then
   log "WARNING: PROVIDER=custom but CUSTOM_BASE_URL is empty; codex will fail."
 fi
 
-# ---------- 1b. does the model API answer? (fast, no tokens spent) ----------
-if [ "$PROVIDER" = "groq" ]; then
-  if [ -n "${GROQ_API_KEY:-}" ]; then
-    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 \
-      -H "Authorization: Bearer ${GROQ_API_KEY}" https://api.groq.com/openai/v1/models)
-    log "groq models endpoint: HTTP $code"
-  else
-    log "WARNING: GROQ_API_KEY is not set; codex cannot talk to a model."
-  fi
+# ---------- 1b. does Groq answer? (fast, no tokens spent) ----------
+if [ -n "${GROQ_API_KEY:-}" ]; then
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 \
+    -H "Authorization: Bearer ${GROQ_API_KEY}" https://api.groq.com/openai/v1/models)
+  log "groq models endpoint: HTTP $code"
+elif [ "$PROVIDER" = "groq" ]; then
+  log "WARNING: GROQ_API_KEY is not set; codex cannot talk to a model."
 fi
 
 # ---------- 2. git identity + credentials (token never written to disk) ----------
@@ -115,6 +200,35 @@ export GIT_MODE
 if [ -n "${MONGODB_URI:-}" ]; then
   log "restoring state from MongoDB"
   timeout 60 node /opt/sync/mongo-sync.mjs restore || log "restore skipped"
+fi
+
+# ---------- 4b. start FreeLLMAPI with a watchdog ----------
+if [ "$FREELLMAPI" = "1" ]; then
+  FL_CONFIG="$(fl_config)" || { log "bad FREELLMAPI_CONFIG_EXTRA JSON"; FL_CONFIG='{"keys":[]}'; }
+  nkeys=$(printf '%s' "$FL_CONFIG" | jq '.keys | length')
+  log "freellmapi: starting with $nkeys provider entries"
+  # Watchdog with backoff: 5s, 10s, ... up to 120s between restarts.
+  ( [ -d "$FL_APP/server/dist" ] || { log "freellmapi not installed in this image"; exit 0; }
+    wait_s=5
+    while true; do
+      t0=$(date +%s); fl_start
+      [ $(( $(date +%s) - t0 )) -gt 300 ] && wait_s=5
+      log "freellmapi exited; restarting in ${wait_s}s (see /tmp/freellmapi.log)"
+      sleep "$wait_s"; wait_s=$(( wait_s * 2 > 120 ? 120 : wait_s * 2 ))
+    done ) &
+  for i in $(seq 1 "${FREELLMAPI_WAIT:-90}"); do
+    curl -fs -o /dev/null --max-time 2 "http://127.0.0.1:$FL_PORT/api/ping" && break
+    sleep 1
+  done
+  FREELLMAPI_KEY="$(fl_read_key)"
+  if [ -n "$FREELLMAPI_KEY" ]; then
+    printf '%s' "$FREELLMAPI_KEY" > "$FL_KEYFILE"; chmod 600 "$FL_KEYFILE"
+    export FREELLMAPI_KEY
+    log "freellmapi: ready on 127.0.0.1:$FL_PORT"
+  else
+    log "WARNING: freellmapi did not come up; falling back to Groq direct"
+    sed -i 's/^model_provider = "freellmapi"/model_provider = "groq"/; s/^model = "auto"/model = "openai\/gpt-oss-120b"/' "$CODEX_HOME/config.toml"
+  fi
 fi
 
 # ---------- 5. save helpers ----------
@@ -181,14 +295,14 @@ trap shutdown TERM INT
 # -W is required: ttyd is read-only by default, so without it every keypress is
 # dropped and the terminal looks dead.
 log "codex: $(codex --version 2>&1 | head -1)  node: $(node --version)  user: $(id -un)"
-log "starting terminal on :$PORT (model=$PROVIDER/$MODEL, git=$GIT_MODE, keepalive=$KEEPALIVE)"
+log "starting terminal on :$PORT (provider=$(sed -n 's/^model_provider = "\(.*\)"/\1/p' "$CODEX_HOME/config.toml" | head -1), git=$GIT_MODE, keepalive=$KEEPALIVE)"
 cd "$WORKSPACE"
 ttyd -W -p "$PORT" -i 0.0.0.0 -c "${TTYD_USER}:${TTYD_PASSWORD}" -t fontSize=14 \
-     bash -lc 'cd "$WORKSPACE" 2>/dev/null; clear; echo "NEO-CODER ready. Type: codex   (codex -p small = lighter model)"; echo; exec bash -l' &
+     bash -lc '[ -f ~/.freellmapi-key ] && export FREELLMAPI_KEY="$(cat ~/.freellmapi-key)"; cd "$WORKSPACE" 2>/dev/null; clear; echo "NEO-CODER ready. Type: codex"; echo "  codex -p groq  = Groq direct    codex -p small = lighter model"; echo; exec bash -l' &
 TTYD_PID=$!
 
 # ---------- 9. self-test in the background: proves the agent really answers ----------
-if [ "$SELFTEST" = "1" ] && { [ -n "${GROQ_API_KEY:-}" ] || [ "$PROVIDER" != "groq" ]; }; then
+if [ "$SELFTEST" = "1" ]; then
   (
     sleep 5
     out=$(cd /tmp && timeout 90 codex exec --skip-git-repo-check \

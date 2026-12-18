@@ -7,7 +7,8 @@
 
 - **Codex CLI** — الوكيل. 130 ميغا RAM، خفيف على 512 ميغا ديال Render.
 - **ttyd** — طرفية فالمتصفح، محمية بـ user/password.
-- **Groq** — موديل `openai/gpt-oss-120b` مجاني (Responses API).
+- **FreeLLMAPI** — كيجمع بزاف ديال APIs مجانيين (Groq, Gemini, OpenRouter, Cerebras, Mistral, NVIDIA…) فـ endpoint واحد داخل الcontainer. ملي واحد يوصل للحد ولا يطيح، كيدوز أوتوماتيكيا للي موراه. Codex كيخدم بـ `model = auto`.
+- **Groq مباشر** — احتياط إلا FreeLLMAPI ما طلعش (`codex -p groq`).
 - **GitHub** — الكود كيتخزن فـ repo، و كيترجع يتنزّل مع كل restart.
 - **MongoDB Atlas** (اختياري) — snapshot ديال الworkspace و ديال حالة الوكيل.
 
@@ -16,6 +17,8 @@
 1. دوس على رابط النشر ديال Render (Blueprint) و ختار `Apply`.
 2. عمر المتغيرات:
    - `GROQ_API_KEY` — من console.groq.com (مجاني، بلا كارط)
+   - كل ما زدتي مفاتيح مجانية، كل ما الوكيل ما كيتوقفش: `GEMINI_API_KEY` (aistudio.google.com)، `OPENROUTER_API_KEY`، `CEREBRAS_API_KEY`، `MISTRAL_API_KEY`، `NVIDIA_API_KEY`، `SAMBANOVA_API_KEY`، `HF_TOKEN`، `COHERE_API_KEY`، `ZHIPU_API_KEY`
+   - بلا حتى مفتاح، كاين Kilo و OVH مجانيين بلا key كآخر احتياط (Kilo كيسجل الprompts ديال الموديلات المجانية؛ `FREELLMAPI_KEYLESS=0` باش تحيدهم)
    - `TTYD_PASSWORD` — كلمة السر ديالك
    - `GITHUB_REPO` — بحال `nabilboubakri23-del/NEO-BOT` (اختياري)
    - `GITHUB_TOKEN` — token fine-grained، صلاحية Contents: read/write على داك الrepo (اختياري)
@@ -28,8 +31,13 @@
 |---|---|---|
 | `MODEL` | `openai/gpt-oss-120b` | الموديل |
 | `MODEL_SMALL` | `openai/gpt-oss-20b` | موديل احتياطي: `codex -p small` ملي يطيح الrate limit |
-| `PROVIDER` | `groq` | `groq` ولا `custom` |
-| `CUSTOM_BASE_URL` / `CUSTOM_API_KEY` | — | أي API متوافق مع OpenAI (مع `PROVIDER=custom`) |
+| `PROVIDER` | `auto` | `auto` (FreeLLMAPI، و Groq إلا طاح) / `freellmapi` / `groq` / `custom` |
+| `FREELLMAPI` | `1` | `0` = بلا FreeLLMAPI |
+| `FREELLMAPI_MODEL` | `auto` | موديل معين بدل الاختيار الأوتوماتيكي |
+| `FREELLMAPI_STRATEGY` | `balanced` | `balanced` / `reliable` / `smartest` / `fastest` / `priority` |
+| `FREELLMAPI_ENCRYPTION_KEY` | (Render كيولدو) | تشفير المفاتيح؛ ما تبدلوش |
+| `FREELLMAPI_CONFIG_EXTRA` | — | JSON إضافي للconfig ديال FreeLLMAPI |
+| `CUSTOM_BASE_URL` / `CUSTOM_API_KEY` | — | أي API فيه `/v1/responses` (`codex -p custom`) |
 | `AUTOSAVE_INTERVAL` | `300` | كل شحال من ثانية كيدير push |
 | `SELFTEST` | `1` | اختبار Codex فالخلفية من بعد ما تحل الطرفية |
 | `KEEPALIVE` | `auto` | `auto` / `always` / `off` |
@@ -45,7 +53,8 @@
 - **الديسك كيمسح** مع كل restart ولا spin-down. الكود صافي كيتحفظ فـ GitHub، و الحالة فـ Mongo.
 - **السبات**: Render كينعس من بعد 15 دقيقة بلا حركة. `KEEPALIVE=auto` كيبقيه فيق غير وقتاش كتخدم بيه.
 - **750 ساعة فالشهر** لكل workspace: خدمة واحدة دايمة كتاخد تقريبا كاملة. بجوج خدمات دايمة كيتسدّو بجوج.
-- **حدود الAPI المجاني**: Groq عندو rate limit، و الوكيل كيحرق tokens بسرعة.
+- **حدود الAPI المجاني**: كل مزود عندو rate limit؛ FreeLLMAPI كيدور بيناتهم، و لكن الجودة كتبدل حسب الموديل اللي طاح عليه.
+- **RAM**: FreeLLMAPI (~150-200 ميغا) + Codex (~130 ميغا) فـ 512. إلا تقتل، `FREELLMAPI_HEAP_MB=160`.
 
 ## كيفاش كيتحفظ الخدمة
 

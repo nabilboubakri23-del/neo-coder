@@ -12,17 +12,31 @@ services:
         sync: false
       - key: KEEPALIVE
         value: auto
-      - key: MODEL
-        value: openai/gpt-oss-120b
       - key: MODEL_SMALL
         value: openai/gpt-oss-20b
       - key: PROVIDER
-        value: groq
+        value: auto
+      - key: FREELLMAPI
+        value: "1"
+      - key: FREELLMAPI_ENCRYPTION_KEY
+        generateValue: true
       - key: AUTOSAVE_INTERVAL
         value: "300"
       - key: SELFTEST
         value: "1"
       - key: GROQ_API_KEY
+        sync: false
+      # Free provider keys for FreeLLMAPI (fill as many as you can; each one
+      # adds capacity and another fallback). All optional.
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: CEREBRAS_API_KEY
+        sync: false
+      - key: MISTRAL_API_KEY
+        sync: false
+      - key: NVIDIA_API_KEY
         sync: false
       - key: GITHUB_REPO
         sync: false

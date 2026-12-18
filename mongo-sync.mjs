@@ -4,6 +4,7 @@
 // so a restore can never block the clone. Signed: NABIL (NEO)
 import { MongoClient, GridFSBucket } from 'mongodb';
 import { spawnSync } from 'node:child_process';
+import { dirname } from 'node:path';
 import { createReadStream, createWriteStream, existsSync, mkdirSync, rmSync } from 'node:fs';
 
 const uri = process.env.MONGODB_URI;
@@ -16,10 +17,13 @@ if (!uri) {
 const CODEX_HOME = process.env.CODEX_HOME || '/home/node/.codex';
 const WORKSPACE = process.env.WORKSPACE || '/home/node/work';
 
+const FL_DIR = dirname(process.env.FREEAPI_DB_PATH || '/home/node/.freellmapi/freeapi.db');
 const useGit = (process.env.GIT_MODE || 'none') !== 'none';
 
 const files = [
   { name: 'codex-state.tar.gz', root: CODEX_HOME, skip: ['log', 'tmp', 'config.toml'] },
+  // FreeLLMAPI usage ledger (rate-limit state). Keys are re-applied from env anyway.
+  { name: 'freellmapi.tar.gz', root: FL_DIR, skip: [] },
   ...(useGit ? [] : [{ name: 'workspace.tar.gz', root: WORKSPACE, skip: ['.git', 'node_modules'] }]),
 ];
 
