@@ -3,8 +3,8 @@
 FROM node:22-bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive \
-    CODEX_HOME=/home/coder/.codex \
-    WORKSPACE=/home/coder/work \
+    CODEX_HOME=/home/node/.codex \
+    WORKSPACE=/home/node/work \
     NPM_CONFIG_UPDATE_NOTIFIER=false
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -23,12 +23,11 @@ RUN npm i -g @openai/codex@0.179.0
 # Mongo backup helper (optional feature, only used when MONGODB_URI is set)
 RUN mkdir -p /opt/sync && cd /opt/sync && npm init -y >/dev/null && npm i mongodb@6 --no-audit --no-fund
 
-RUN useradd -m -u 1000 coder
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY mongo-sync.mjs /opt/sync/mongo-sync.mjs
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
-USER coder
-WORKDIR /home/coder
+USER node
+WORKDIR /home/node
 EXPOSE 10000
 CMD ["/usr/local/bin/entrypoint.sh"]
