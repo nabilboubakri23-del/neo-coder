@@ -8,7 +8,7 @@ CODEX_HOME="${CODEX_HOME:-/home/coder/.codex}"
 TTYD_USER="${TTYD_USER:-coder}"
 TTYD_PASSWORD="${TTYD_PASSWORD:-changeme}"
 MODEL="${MODEL:-openai/gpt-oss-120b}"
-PROVIDER="${PROVIDER:-groq}"
+PROVIDER="${PROVIDER:-freellmapi}"
 KEEPALIVE="${KEEPALIVE:-auto}"   # auto | always | off
 
 log() { printf '[neo-coder] %s\n' "$*"; }
@@ -26,13 +26,13 @@ model_context_window = ${MODEL_CONTEXT_WINDOW:-131072}
 model_max_output_tokens = ${MODEL_MAX_OUTPUT:-32768}
 
 [model_providers.groq]
-name = "Groq (free)"
-base_url = "http://127.0.0.1:3001/v1"
+name = "Groq (direct, Responses beta - broken with Codex)"
+base_url = "https://api.groq.com/openai/v1"
 env_key = "GROQ_API_KEY"
 wire_api = "responses"
 
 [model_providers.freellmapi]
-name = "FreeLLMAPI (optional)"
+name = "FreeLLMAPI gateway (localhost)"
 base_url = "http://127.0.0.1:3001/v1"
 env_key = "FREELLMAPI_KEY"
 wire_api = "responses"
@@ -45,44 +45,35 @@ if [ -n "${GROQ_API_KEY:-}" ] && [ "$PROVIDER" = "groq" ]; then
   log "groq models endpoint: HTTP $code"
 fi
 
-# ---------- 1c. shim: Groq's Responses beta rejects three fields Codex always sends ----------
-# Codex sends include / reasoning.summary / client_metadata; Groq answers
-# "Field 'include' is not supported" and "unknown field client_metadata".
-# This strips them and forwards everything else, unchanged and streamed.
-cat > /tmp/shim.js <<'SHIM'
-const http = require('http');
-const https = require('https');
-const UPSTREAM = process.env.UPSTREAM || 'https://api.groq.com';
-http.createServer((req, res) => {
-  if (!req.url.startsWith('/v1/responses')) { res.writeHead(404); return res.end(); }
-  let b = '';
-  req.on('data', (c) => (b += c));
-  req.on('end', () => {
-    let j;
-    try { j = JSON.parse(b); } catch (e) { res.writeHead(400); return res.end('{"error":"bad json"}'); }
-    delete j.include;
-    delete j.client_metadata;
-    if (j.reasoning && typeof j.reasoning === 'object') {
-      delete j.reasoning.summary;
-      if (!Object.keys(j.reasoning).length) delete j.reasoning;
-    }
-    const body = JSON.stringify(j);
-    const up = https.request(UPSTREAM + '/openai/v1/responses', {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'authorization': req.headers.authorization || '',
-        'accept': 'text/event-stream',
-        'content-length': Buffer.byteLength(body),
-      },
-    }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
-    up.on('error', (e) => { try { res.writeHead(502); res.end(String(e)); } catch (_) {} });
-    up.write(body); up.end();
-  });
-}).listen(3001, '127.0.0.1', () => console.log('shim on 3001'));
-SHIM
-node /tmp/shim.js > /tmp/shim.log 2>&1 &
-sleep 1
+# ---------- 1c. FreeLLMAPI gateway ----------
+# Codex only speaks the OpenAI Responses API, and Groq's beta rejects three
+# fields Codex always sends (include, reasoning.summary, client_metadata).
+# FreeLLMAPI implements the Responses surface and translates to the provider's
+# chat API, so Codex talks to it on localhost. Its SQLite state is rebuilt from
+# FREEAPI_CONFIG_JSON on every boot, so nothing here needs a disk.
+if [ -n "${GROQ_API_KEY:-}" ] && [ "${FREELMAPI:-1}" = "1" ] && [ -f /app/server/dist/index.js ]; then
+  export ENCRYPTION_KEY="${ENCRYPTION_KEY:-$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')}"
+  export FREEAPI_CONFIG_JSON="{\"admin\":{\"email\":\"neo@coder.local\",\"password\":\"$(node -e 'console.log(require("crypto").randomBytes(16).toString("hex"))')\"},\"keys\":[{\"platform\":\"groq\",\"key\":\"${GROQ_API_KEY}\"}],\"routing\":{\"strategy\":\"balanced\"}}"
+  ( cd /app && PORT=3001 NODE_ENV=production node server/dist/index.js > /tmp/freellmapi.log 2>&1 & )
+  for _ in $(seq 1 40); do
+    curl -sf -o /dev/null -m 2 http://127.0.0.1:3001/api/health && break
+    sleep 1
+  done
+  FREELLMAPI_KEY=$(node -e '
+    try {
+      const D = require("/app/node_modules/better-sqlite3");
+      const db = new D("/app/server/data/freeapi.db", { readonly: true });
+      const r = db.prepare("select value from settings where key = ?").get("unified_api_key");
+      process.stdout.write(r ? r.value : "");
+    } catch (e) { process.stdout.write(""); }
+  ' 2>/dev/null)
+  if [ -n "$FREELLMAPI_KEY" ]; then
+    export FREELLMAPI_KEY
+    log "freellmapi up, unified key loaded"
+  else
+    log "freellmapi did not produce a key: $(tail -3 /tmp/freellmapi.log | tr '\n' ' ')"
+  fi
+fi
 
 # ---------- 2. restore agent state from MongoDB (optional) ----------
 if [ -n "${MONGODB_URI:-}" ]; then
@@ -141,24 +132,6 @@ keepalive &
 
 # ---------- 7. self-test: prove the agent actually runs in this image ----------
 log "codex version: $(codex --version 2>&1 | head -1)"
-if [ -n "${GROQ_API_KEY:-}" ]; then
-  probe() {
-    local label="$1" body="$2"
-    local out
-    out=$(curl -s -m 30 -w ' HTTP:%{http_code}' https://api.groq.com/openai/v1/responses \
-          -H "Authorization: Bearer ${GROQ_API_KEY}" -H "Content-Type: application/json" \
-          -d "$body" | tr '\n' ' ' | cut -c1-160)
-    log "probe $label:$out"
-  }
-  M="$MODEL"
-  probe 1-minimal      "{\"model\":\"$M\",\"input\":\"READY\"}"
-  probe 2-store        "{\"model\":\"$M\",\"input\":\"READY\",\"store\":false}"
-  probe 3-include      "{\"model\":\"$M\",\"input\":\"READY\",\"include\":[\"reasoning.encrypted_content\"]}"
-  probe 4-reasoning    "{\"model\":\"$M\",\"input\":\"READY\",\"reasoning\":{\"summary\":\"auto\"}}"
-  probe 5-cachekey     "{\"model\":\"$M\",\"input\":\"READY\",\"prompt_cache_key\":\"abc\"}"
-  probe 6-parallel     "{\"model\":\"$M\",\"input\":\"READY\",\"parallel_tool_calls\":true,\"tool_choice\":\"auto\"}"
-  probe 7-clientmeta   "{\"model\":\"$M\",\"input\":\"READY\",\"client_metadata\":{\"a\":\"b\"}}"
-fi
 log "node: $(node --version)  user: $(id -un)  workspace: $WORKSPACE"
 if [ -n "${GROQ_API_KEY:-}" ]; then
   selftest=$(cd "$WORKSPACE" && timeout 90 codex exec --skip-git-repo-check \
