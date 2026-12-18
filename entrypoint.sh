@@ -100,8 +100,19 @@ keepalive() {
 }
 keepalive &
 
-# ---------- 7. the terminal ----------
+# ---------- 7. self-test: prove the agent actually runs in this image ----------
+log "codex version: $(codex --version 2>&1 | head -1)"
+log "node: $(node --version)  user: $(id -un)  workspace: $WORKSPACE"
+if [ -n "${GROQ_API_KEY:-}" ]; then
+  selftest=$(cd "$WORKSPACE" && timeout 90 codex exec --skip-git-repo-check \
+      "Reply with the single word READY" < /dev/null 2>&1 | tail -4 | tr '\n' ' ' | cut -c1-400)
+  log "codex self-test: $selftest"
+fi
+
+# ---------- 8. the terminal ----------
+# -W is required: ttyd is read-only by default, so without it every keypress is
+# dropped and the terminal looks dead.
 log "starting terminal on :$PORT (model=$PROVIDER/$MODEL, keepalive=$KEEPALIVE)"
 cd "$WORKSPACE"
-exec ttyd -p "$PORT" -i 0.0.0.0 -c "${TTYD_USER}:${TTYD_PASSWORD}" -t fontSize=14 \
-     bash -lc 'cd "$WORKSPACE"; echo; echo "NEO-CODER ready. Type: codex"; echo; exec bash -l'
+exec ttyd -W -p "$PORT" -i 0.0.0.0 -c "${TTYD_USER}:${TTYD_PASSWORD}" -t fontSize=14 \
+     bash -lc 'cd "$WORKSPACE" 2>/dev/null; clear; echo "NEO-CODER ready. Type: codex"; echo; exec bash -l'
