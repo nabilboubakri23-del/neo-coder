@@ -38,6 +38,16 @@ services:
         sync: false
       - key: NVIDIA_API_KEY
         sync: false
+      - key: SAMBANOVA_API_KEY
+        sync: false
+      - key: HF_TOKEN
+        sync: false
+      - key: COHERE_API_KEY
+        sync: false
+      - key: ZHIPU_API_KEY
+        sync: false
+      - key: TTYD_MAX_CLIENTS
+        value: "2"
       - key: GITHUB_REPO
         sync: false
       - key: GITHUB_TOKEN
