@@ -96,7 +96,7 @@ if [ -n "${GROQ_API_KEY:-}" ] && [ "${FREELMAPI:-1}" = "1" ] && [ -f /app/server
       const r = db.prepare("select value from settings where key = ?").get("unified_api_key");
       process.stdout.write(r ? r.value : "");
     } catch (e) { process.stdout.write(""); }
-  ' "$FREEAPI_DB" 2>/dev/null)
+  ' "$FREEAPI_DB" 2>/tmp/keyerr.log)
     fi
     [ -n "$FREELLMAPI_KEY" ] && break
     sleep 1
@@ -109,7 +109,7 @@ if [ -n "${GROQ_API_KEY:-}" ] && [ "${FREELMAPI:-1}" = "1" ] && [ -f /app/server
     log "freellmapi up, unified key loaded, provider=freellmapi"
     lock_gateway
   else
-    log "freellmapi did not produce a key: $(tail -3 /tmp/freellmapi.log | tr '\n' ' ')"
+    log "freellmapi did not produce a key (db=$FREEAPI_DB err=$(tr '\n' ' ' < /tmp/keyerr.log 2>/dev/null | cut -c1-160)): $(tail -2 /tmp/freellmapi.log | tr '\n' ' ')"
   fi
   lock_gateway
 fi
