@@ -19,7 +19,7 @@ mkdir -p "$CODEX_HOME" "$WORKSPACE"
 # Codex speaks the OpenAI wire format, so any free OpenAI-compatible API works.
 cat > "$CODEX_HOME/config.toml" <<CFG
 model = "$MODEL"
-model_provider = "$PROVIDER"
+model_provider = "freellmapi"
 approval_policy = "never"
 sandbox_mode = "danger-full-access"
 model_context_window = ${MODEL_CONTEXT_WINDOW:-131072}
@@ -78,7 +78,9 @@ if [ -n "${GROQ_API_KEY:-}" ] && [ "${FREELMAPI:-1}" = "1" ] && [ -f /app/server
     curl -sf -o /dev/null -m 2 http://127.0.0.1:3001/api/health && break
     sleep 1
   done
-  FREELLMAPI_KEY=$(node -e '
+  FREELLMAPI_KEY=""
+  for _ in $(seq 1 30); do
+    FREELLMAPI_KEY=$(node -e '
     try {
       const D = require("/app/node_modules/better-sqlite3");
       const db = new D("/app/server/data/freeapi.db", { readonly: true });
@@ -86,6 +88,9 @@ if [ -n "${GROQ_API_KEY:-}" ] && [ "${FREELMAPI:-1}" = "1" ] && [ -f /app/server
       process.stdout.write(r ? r.value : "");
     } catch (e) { process.stdout.write(""); }
   ' 2>/dev/null)
+    [ -n "$FREELLMAPI_KEY" ] && break
+    sleep 1
+  done
   if [ -n "$FREELLMAPI_KEY" ]; then
     export FREELLMAPI_KEY
     PROVIDER=freellmapi
@@ -96,6 +101,7 @@ if [ -n "${GROQ_API_KEY:-}" ] && [ "${FREELMAPI:-1}" = "1" ] && [ -f /app/server
   else
     log "freellmapi did not produce a key: $(tail -3 /tmp/freellmapi.log | tr '\n' ' ')"
   fi
+  lock_gateway
 fi
 
 # ---------- 2. restore agent state from MongoDB (optional) ----------
