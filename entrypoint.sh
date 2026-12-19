@@ -180,6 +180,12 @@ keepalive &
 
 # ---------- 7. self-test: prove the agent actually runs in this image ----------
 log "codex version: $(codex --version 2>&1 | head -1)"
+if [ -n "${GITHUB_TOKEN:-}" ]; then
+  n=$(curl -s -m 15 -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+      "https://api.github.com/user/repos?per_page=100&affiliation=owner,collaborator,organization_member" \
+      | grep -c '"full_name"' || true)
+  log "github token reaches $n repo(s)"
+fi
 log "node: $(node --version)  user: $(id -un)  workspace: $WORKSPACE"
 if [ -n "${GROQ_API_KEY:-}" ]; then
   selftest=$(cd "$WORKSPACE" && timeout 90 codex exec --skip-git-repo-check \
