@@ -54,19 +54,25 @@ fi
 # FreeLLMAPI switches on every no-key provider (Kilo, OVH, LLM7, AI Horde...) on a
 # fresh database, and those log the prompts they serve. This turns that off and
 # drops their sentinel rows, so a request can only ever reach his own key.
+# The gateway's SQLite lives wherever its cwd puts it, so find it instead of guessing.
+find_db() {
+  FREEAPI_DB=$(find /app -name 'freeapi.db' -type f 2>/dev/null | head -1)
+}
+
 lock_gateway() {
-  [ -f /app/server/data/freeapi.db ] || return 0
+  [ -n "${FREEAPI_DB:-}" ] || find_db
+  [ -n "${FREEAPI_DB:-}" ] || return 0
   local out
   out=$(node -e '
     try {
       const D = require("/app/node_modules/better-sqlite3");
-      const db = new D("/app/server/data/freeapi.db");
+      const db = new D(process.argv[1]);
       db.prepare("update settings set value = ? where key = ?").run("skip", "keyless_defaults");
       const del = db.prepare("delete from api_keys where label = ?").run("");
       const rows = db.prepare("select platform from api_keys").all();
       process.stdout.write("removed " + del.changes + " keyless row(s); platforms=" + rows.map(r => r.platform).join(","));
     } catch (e) { process.stdout.write("lock failed: " + e.message); }
-  ' 2>&1 | tr '\n' ' ' | cut -c1-300)
+  ' "$FREEAPI_DB" 2>&1 | tr '\n' ' ' | cut -c1-300)
   log "gateway $out"
 }
 
@@ -79,15 +85,19 @@ if [ -n "${GROQ_API_KEY:-}" ] && [ "${FREELMAPI:-1}" = "1" ] && [ -f /app/server
     sleep 1
   done
   FREELLMAPI_KEY=""
-  for _ in $(seq 1 30); do
-    FREELLMAPI_KEY=$(node -e '
+  FREEAPI_DB=""
+  for _ in $(seq 1 40); do
+    find_db
+    if [ -n "$FREEAPI_DB" ]; then
+      FREELLMAPI_KEY=$(node -e '
     try {
       const D = require("/app/node_modules/better-sqlite3");
-      const db = new D("/app/server/data/freeapi.db", { readonly: true });
+      const db = new D(process.argv[1], { readonly: true });
       const r = db.prepare("select value from settings where key = ?").get("unified_api_key");
       process.stdout.write(r ? r.value : "");
     } catch (e) { process.stdout.write(""); }
-  ' 2>/dev/null)
+  ' "$FREEAPI_DB" 2>/dev/null)
+    fi
     [ -n "$FREELLMAPI_KEY" ] && break
     sleep 1
   done
