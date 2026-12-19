@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Shell syntax + shellcheck
+        run: |
+          bash -n entrypoint.sh
+          shellcheck -S warning entrypoint.sh
+
+      - name: Node syntax check
+        run: node --check mongo-sync.mjs
+
+      - name: Validate render.yaml
+        run: ruby -ryaml -e "YAML.load_file('render.yaml'); puts 'render.yaml OK'"
+
+      - name: Build image
+        run: docker build -t neo-coder:ci .
+
+      - name: Entrypoint rejects weak password and bad config
+        run: |
+          if docker run --rm -e TTYD_PASSWORD=short neo-coder:ci; then
+            echo "weak password was accepted"; exit 1
+          fi
+          if docker run --rm -e TTYD_PASSWORD=ci-password-1234 -e PROVIDER=bogus neo-coder:ci; then
+            echo "invalid PROVIDER was accepted"; exit 1
+          fi
+          if docker run --rm -e TTYD_PASSWORD=ci-password-1234 -e AUTOSAVE_INTERVAL=abc neo-coder:ci; then
+            echo "invalid AUTOSAVE_INTERVAL was accepted"; exit 1
+          fi
+          echo "config validation OK"
+
+      - name: Smoke test - terminal comes up and requires auth
+        run: |
+          docker run -d --name neo-coder-ci -p 10000:10000 \
+            -e TTYD_PASSWORD=ci-password-1234 \
+            -e FREELLMAPI=0 -e SELFTEST=0 -e PROVIDER=groq \
+            neo-coder:ci
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:10000/ || echo 000)
+            [ "$code" = "401" ] && break
+            sleep 2
+          done
+          docker logs neo-coder-ci
+          echo "terminal HTTP status: $code"
+          [ "$code" = "401" ]
+          auth_code=$(curl -s -o /dev/null -w '%{http_code}' -u coder:ci-password-1234 http://127.0.0.1:10000/)
+          echo "authenticated HTTP status: $auth_code"
+          [ "$auth_code" = "200" ]
+          docker rm -f neo-coder-ci
